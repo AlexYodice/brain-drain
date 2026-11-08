@@ -1,21 +1,47 @@
-import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import AuthShell from "./AuthShell";
 import { useAuth } from "../auth/AuthContext";
+import { describeAuthError } from "../auth/authErrors";
+
+// Neon Auth's reset email links to its own /reset-password/:token endpoint,
+// which redirects here as /reset-password?token=<token> (valid) or
+// /reset-password?error=INVALID_TOKEN (expired/used).
+function readResetParams(search) {
+  const params = new URLSearchParams(search);
+  return { token: params.get("token") ?? "", error: params.get("error") ?? "" };
+}
 
 export default function ResetPasswordPage() {
   const { resetPassword, isAuthenticated } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  // Captured once; the token is then removed from the address bar.
+  const [{ token, error: linkError }] = useState(() => readResetParams(location.search));
+  const linkProblem = linkError
+    ? describeAuthError(linkError).message
+    : !token
+      ? "This page needs the link from your password reset email. Request a new one if it expired."
+      : "";
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(false);
 
+  useEffect(() => {
+    if (location.search) navigate({ pathname: location.pathname, search: "" }, { replace: true });
+  }, [location.pathname, location.search, navigate]);
+
   async function handleSubmit(event) {
     event.preventDefault();
     setError("");
     setSuccess("");
+
+    if (!token) {
+      setError(linkProblem);
+      return;
+    }
 
     if (password !== confirmPassword) {
       setError("Passwords do not match.");
@@ -24,11 +50,11 @@ export default function ResetPasswordPage() {
 
     setLoading(true);
     try {
-      await resetPassword(password);
+      await resetPassword(password, token);
       setSuccess("Password updated. Redirecting to login...");
       setTimeout(() => navigate("/login", { replace: true }), 1100);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to reset password.");
+      setError(err?.code ? describeAuthError(err).message : err instanceof Error ? err.message : "Unable to reset password.");
     } finally {
       setLoading(false);
     }
@@ -40,10 +66,12 @@ export default function ResetPasswordPage() {
       subtitle="Set a new password for your account."
       footer={
         <>
+          {linkProblem ? <Link to="/forgot-password">Send a new link</Link> : null}
           {isAuthenticated ? <Link to="/">Back to app</Link> : <Link to="/login">Back to login</Link>}
         </>
       }
     >
+      {linkProblem ? <p className="auth-error">{linkProblem}</p> : null}
       <form className="auth-form" onSubmit={handleSubmit}>
         <label htmlFor="password">New password</label>
         <input
@@ -69,7 +97,7 @@ export default function ResetPasswordPage() {
 
         {error ? <p className="auth-error">{error}</p> : null}
         {success ? <p className="auth-info">{success}</p> : null}
-        <button className="auth-submit" type="submit" disabled={loading}>
+        <button className="auth-submit" type="submit" disabled={loading || Boolean(linkProblem) || Boolean(success)}>
           {loading ? "Updating..." : "Update password"}
         </button>
       </form>

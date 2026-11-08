@@ -2,16 +2,22 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import AuthShell from "./AuthShell";
 import { useAuth } from "../auth/AuthContext";
+import { describeAuthError } from "../auth/authErrors";
 import { readRecentEmails, saveRecentEmail } from "../auth/recentEmailStore";
 
 export default function LoginPage() {
-  const { signIn, signInWithProvider, providerAvailability } = useAuth();
+  const { signIn, signInWithProvider, providerAvailability, authError, clearAuthError } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const passwordInputRef = useRef(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  // Neon sends OAuth failures back here as /login?error=<code>.
+  const [error, setError] = useState(() => {
+    const code = new URLSearchParams(location.search).get("error");
+    if (code) return describeAuthError(code, { duringOAuth: true }).message;
+    return authError?.message ?? "";
+  });
   const [loading, setLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState("");
   const [recentEmails, setRecentEmails] = useState([]);
@@ -21,6 +27,17 @@ export default function LoginPage() {
   useEffect(() => {
     setRecentEmails(readRecentEmails());
   }, []);
+
+  // The message is now in local state; drop ?error= so a reload doesn't repeat it.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.has("error")) {
+      params.delete("error");
+      const search = params.toString();
+      navigate({ pathname: location.pathname, search: search ? `?${search}` : "" }, { replace: true, state: location.state });
+    }
+    clearAuthError();
+  }, [location, navigate, clearAuthError]);
 
   async function handleSubmit(event) {
     event.preventDefault();
