@@ -29,7 +29,7 @@ function getRecognitionLang(selection) {
   return selection;
 }
 
-function formatTranscriptChunk(rawChunk, { lyricsLineBreaks, pauseMs }) {
+export function formatTranscriptChunk(rawChunk, { lyricsLineBreaks, pauseMs }) {
   if (!rawChunk) return "";
 
   const compact = rawChunk.replace(/\s+/g, " ").trim();

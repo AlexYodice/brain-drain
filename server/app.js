@@ -1,6 +1,15 @@
 import { existsSync } from "node:fs";
 import express from "express";
 import cors from "cors";
+import {
+  MAX_AUDIO_BYTES,
+  TranscriptionError,
+  buildPrompt,
+  createRateLimiter,
+  engineLanguage,
+  formatForContentType,
+  sniffAudioFormat,
+} from "./transcribe.js";
 
 const LIMITS = { id: 128, name: 200, icon: 40, color: 40, description: 1000, title: 500, text: 1_000_000, hash: 256 };
 
@@ -172,7 +181,15 @@ async function inTransaction(pool, fn) {
   }
 }
 
-export function createApp({ pool, authenticate, corsOrigins, staticDir, logger = console }) {
+export function createApp({
+  pool,
+  authenticate,
+  corsOrigins,
+  staticDir,
+  logger = console,
+  transcribe = null,
+  transcribeLimiter = createRateLimiter(),
+}) {
   const app = express();
   app.disable("x-powered-by");
   app.use(cors({ origin: corsOrigins?.length ? corsOrigins : true }));
@@ -294,6 +311,53 @@ export function createApp({ pool, authenticate, corsOrigins, staticDir, logger =
     });
     res.json({ ...result, state: await loadState(pool, req.userId) });
   });
+
+  // Audio upload -> transcript text. Nothing is stored; the client shows the
+  // text as an editable preview and only inserts it into a note on request.
+  // Order matters: auth and cheap checks run before any audio is buffered.
+  api.post(
+    "/transcribe",
+    (req, res, next) => {
+      if (!transcribe) {
+        res.status(503).json({ error: "Transcription isn't set up on this server yet." });
+        return;
+      }
+      if (!transcribeLimiter(req.userId)) {
+        res.status(429).json({ error: "Too many uploads. Wait a minute and try again." });
+        return;
+      }
+      req.audioFormat = formatForContentType(req.get("content-type"));
+      if (!req.audioFormat) {
+        res.status(415).json({ error: "Upload an MP3, M4A, or WAV file." });
+        return;
+      }
+      next();
+    },
+    express.raw({ type: () => true, limit: MAX_AUDIO_BYTES }),
+    async (req, res) => {
+      const audio = req.body;
+      if (!Buffer.isBuffer(audio) || audio.length === 0) throw new BadRequest("The audio file is empty.");
+      if (sniffAudioFormat(audio) !== req.audioFormat) {
+        res.status(415).json({ error: "That file doesn't look like a valid MP3, M4A, or WAV." });
+        return;
+      }
+      const selection = typeof req.query.language === "string" ? req.query.language : "";
+      const language = engineLanguage(selection);
+      if (language === null) throw new BadRequest("Unknown language.");
+      const lyrics = req.query.lyrics === "1";
+
+      let text;
+      try {
+        text = await transcribe({ audio, format: req.audioFormat, language, prompt: buildPrompt({ selection, lyrics }) });
+      } catch (err) {
+        // Log the reason only, never the audio or transcript.
+        logger.error("[transcribe] failed:", err instanceof TranscriptionError ? err.message : "unexpected error");
+        res.status(502).json({ error: "Transcription failed. Try again in a moment." });
+        return;
+      }
+      res.json({ text: text.trim() });
+    }
+  );
 
   app.use("/api", api);
 

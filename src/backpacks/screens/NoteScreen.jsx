@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useAuth } from "../../auth/AuthContext";
 import { useBackpacks } from "../BackpackContext";
+import { AUDIO_ACCEPT, appendSeparator, formatUploadedTranscript, transcribeAudioFile } from "../audioTranscription";
 import Icon from "../Icon";
 import { formatLongDate } from "../storage";
 import { TRANSCRIBE_LANGUAGES, useDictation } from "../useDictation";
@@ -44,6 +46,13 @@ export default function NoteScreen() {
   });
   const [menuOpen, setMenuOpen] = useState(false);
   const textareaRef = useRef(null);
+  const { getAccessToken } = useAuth();
+  // Audio upload: { status: "loading" | "ready" | "error", fileName, text, error }.
+  // The transcript is only a preview until the user taps "Insert into note".
+  const [upload, setUpload] = useState(null);
+  const fileInputRef = useRef(null);
+  const uploadAbortRef = useRef(null);
+  useEffect(() => () => uploadAbortRef.current?.abort(), []);
 
   const note = isNew ? draft : existing;
   const backpackId = isNew ? draft.backpackId : existing?.notebookId;
@@ -115,6 +124,52 @@ export default function NoteScreen() {
     dictation.stop();
     deleteNote(existing.id);
     navigate(-1);
+  }
+
+  function pickAudio() {
+    setMenuOpen(false);
+    dictation.stop();
+    fileInputRef.current?.click();
+  }
+
+  async function handleAudioFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // allow picking the same file again
+    if (!file) return;
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    const { language, lyricsLineBreaks: lyrics } = dictation;
+    setUpload({ status: "loading", fileName: file.name, text: "", error: "" });
+    try {
+      const raw = await transcribeAudioFile(file, { language, lyrics, getAccessToken, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      const text = formatUploadedTranscript(raw, { lyrics });
+      setUpload({
+        status: text ? "ready" : "error",
+        fileName: file.name,
+        text,
+        error: text ? "" : "No words were detected in that file.",
+      });
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setUpload({ status: "error", fileName: file.name, text: "", error: err.message });
+    }
+  }
+
+  function closeUpload() {
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    setUpload(null);
+  }
+
+  // Adds the reviewed transcript below the existing text. Never replaces it.
+  function insertTranscript() {
+    const text = upload?.text?.trim();
+    if (!text) return;
+    if (isNew) setDraft((d) => ({ ...d, text: `${d.text}${appendSeparator(d.text)}${text}` }));
+    else appendToNote(existing.id, `${appendSeparator(existing.text ?? "")}${text}`);
+    closeUpload();
   }
 
   const editorValue = withInterim(note.text ?? "", dictation.interim, dictation.lyricsLineBreaks);
@@ -244,13 +299,68 @@ export default function NoteScreen() {
       {!isNew ? (
         <Sheet open={menuOpen} onClose={() => setMenuOpen(false)} title="Note">
           <VoiceSettings dictation={dictation} />
+          <SheetItem icon="waveform" onClick={pickAudio}>
+            Upload audio
+          </SheetItem>
           <SheetItem icon="trash" danger onClick={handleDelete}>
             Delete note
           </SheetItem>
         </Sheet>
       ) : null}
-      {isNew ? <VoiceSettingsInline dictation={dictation} /> : null}
+      {isNew ? <VoiceSettingsInline dictation={dictation} onUploadAudio={pickAudio} /> : null}
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept={AUDIO_ACCEPT}
+        onChange={handleAudioFile}
+        hidden
+        aria-hidden="true"
+        tabIndex={-1}
+      />
+      <TranscriptPreview
+        upload={upload}
+        onChange={(text) => setUpload((u) => ({ ...u, text }))}
+        onInsert={insertTranscript}
+        onClose={closeUpload}
+        onRetry={pickAudio}
+      />
     </div>
+  );
+}
+
+function TranscriptPreview({ upload, onChange, onInsert, onClose, onRetry }) {
+  if (!upload) return null;
+  return (
+    <Sheet open onClose={upload.status === "ready" ? undefined : onClose} title="Transcript preview">
+      <p className="bp-preview-meta">{upload.fileName}</p>
+      {upload.status === "loading" ? <p className="bp-listening">Transcribing… this can take a minute.</p> : null}
+      {upload.status === "error" ? <p className="bp-preview-error">{upload.error}</p> : null}
+      {upload.status === "ready" ? (
+        <>
+          <textarea
+            className="bp-preview-text"
+            value={upload.text}
+            onChange={(e) => onChange(e.target.value)}
+            aria-label="Transcript preview"
+          />
+          <p className="bp-preview-meta">Edit if needed. It will be added below your note&apos;s text; nothing is replaced.</p>
+        </>
+      ) : null}
+      <div className="bp-preview-actions">
+        <TextButton onClick={onClose}>{upload.status === "ready" ? "Discard" : "Cancel"}</TextButton>
+        {upload.status === "error" ? (
+          <TextButton variant="pill" onClick={onRetry}>
+            Choose another file
+          </TextButton>
+        ) : null}
+        {upload.status === "ready" ? (
+          <TextButton variant="pill" onClick={onInsert} disabled={!upload.text.trim()}>
+            Insert into note
+          </TextButton>
+        ) : null}
+      </div>
+    </Sheet>
   );
 }
 
@@ -279,13 +389,18 @@ function VoiceSettings({ dictation }) {
   );
 }
 
-function VoiceSettingsInline({ dictation }) {
+function VoiceSettingsInline({ dictation, onUploadAudio }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="bp-voice-inline">
-      <button type="button" className="bp-link" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-        Voice settings
-      </button>
+      <div className="bp-voice-links">
+        <button type="button" className="bp-link" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+          Voice settings
+        </button>
+        <button type="button" className="bp-link" onClick={onUploadAudio}>
+          Upload audio
+        </button>
+      </div>
       {open ? <VoiceSettings dictation={dictation} /> : null}
     </div>
   );
