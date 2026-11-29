@@ -68,7 +68,8 @@ async function main() {
     }
     if (action === "restore") {
       if (exists) throw new Error("Restore requires a destination without a Brain Drain schema.");
-      await run("pg_restore", ["--single-transaction", "--exit-on-error", "--no-owner", "--no-privileges", "--schema=brain_drain", "--dbname", decodeURIComponent(connection.pathname.slice(1)), "--", filename], "inherit", connectionString);
+      // The dump is already schema-scoped. A restore schema filter would omit CREATE SCHEMA.
+      await run("pg_restore", ["--single-transaction", "--exit-on-error", "--no-owner", "--no-privileges", "--dbname", decodeURIComponent(connection.pathname.slice(1)), "--", filename], "inherit", connectionString);
       await inspect(pool);
     }
   } finally {

@@ -1,0 +1,24 @@
+# Brain Drain progress
+
+## Starting point
+
+- The checked-out feature branch and GitHub's feature branch were both at `179c91d`. GitHub `main` was at `06f7412`, and local `main` was two commits ahead at `a624bb9`.
+- The active React backpack editor used localStorage. The feature branch already contained Neon Auth and the Express/Postgres API, plus audio upload and a transcript preview. The README was still the Vite starter.
+- The existing local environment had a Neon Auth URL. The database URL was empty and the transcription key was absent at verification time.
+
+## Implemented
+
+- Explicit database inspection and migration, verified TLS for Neon, authenticated per-account API access, and scoped database backup and restore commands.
+- API-backed notes, backpacks, and home selection. Durable browser outbox, per-entity conditional revisions, retry handling, recovery export, and opt-in conflict recovery. New-note drafts survive navigation and reload.
+- Offline cache and PWA app shell, with a same-tab offline reload after a prior authenticated session. Three home backpack slots and existing online authentication remain in the app.
+- MP3, M4A, and WAV upload with drag-and-drop, local playback, and transcript review. The existing English, Spanish, and Spanglish provider options remain wired through.
+- iPhone install metadata and the local setup, deployment, and recovery docs in README.
+
+## Verification and remaining work
+
+- Verified `npm run lint`, `npm test` (45 passing), `npm run build`, and `git diff --check`. The integration suite covers authenticated account isolation, conflict detection, idempotent retries, tombstone behavior, and mocked transcription.
+- A headless Chrome test with local Postgres and mocked Neon Auth and transcription verified first-note save, same-tab offline reload, replay after reconnect, and WAV drop, playback, transcript insertion, and two-way sync across isolated browser contexts.
+- Populate the local `.env` with `DATABASE_URL` and `OPENAI_API_KEY` to enable live verification. Inspect Neon before any migration. No live database writes were performed during this pass.
+- A local PostgreSQL 18 backup and restore drill passed using temporary client binaries. It verified note text, tombstones, archive mode 0600, and rejection of a second restore into the same schema. A live Neon restore drill remains pending.
+- Verify real audio with the transcription provider, live cross-device synchronization, and offline/installation behavior on an iPhone against an authorized private HTTPS deployment.
+- Vite reports a JavaScript chunk over 500 kB. Build output otherwise succeeds.

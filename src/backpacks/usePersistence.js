@@ -149,6 +149,7 @@ export function usePersistence(user) {
             },
             body: body === undefined ? undefined : JSON.stringify(body),
           });
+          if (method !== "GET" && [400, 413, 422].includes(response.status)) return { applied: false };
           if (!response.ok) throw new Error(`Sync request failed (${response.status})`);
           return response.json();
         }
@@ -177,6 +178,7 @@ export function usePersistence(user) {
         if (!remote.backpacks.length && !remote.notes.length && remote.homeIds == null) {
           const starter = seedState();
           const result = await request("import", "POST", { backpacks: starter.notebooks, homeIds: starter.homeIds });
+          if (!result.state) throw new Error("Could not initialize the account");
           remote = result.state;
         }
         if (controller.signal.aborted) return;

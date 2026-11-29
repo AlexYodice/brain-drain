@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
 import { useBackpacks } from "../BackpackContext";
-import { AUDIO_ACCEPT, appendSeparator, formatUploadedTranscript, transcribeAudioFile } from "../audioTranscription";
+import { AUDIO_ACCEPT, audioContentType, appendSeparator, formatUploadedTranscript, transcribeAudioFile } from "../audioTranscription";
 import Icon from "../Icon";
-import { formatLongDate } from "../storage";
+import { formatLongDate, storageKeyForUser, uid } from "../storage";
 import { TRANSCRIBE_LANGUAGES, useDictation } from "../useDictation";
 import { IconButton, LockedGate, Sheet, SheetItem, TextButton, TopBar } from "../ui";
 
@@ -28,29 +28,72 @@ function withInterim(text, interim, lyricsLineBreaks) {
 // Route: /note/new?backpack=<id>[&voice=1] creates; /note/:id edits (autosaves).
 export default function NoteScreen() {
   const { id } = useParams();
+  return <NoteEditor key={id ?? "new"} id={id} />;
+}
+
+function NoteEditor({ id }) {
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const { backpacks, getBackpack, getNote, createNote, updateNote, appendToNote, deleteNote, isOpenable, unlockForSession } =
+  const { user, backpacks, getBackpack, getNote, createNote, updateNote, appendToNote, deleteNote, isOpenable, unlockForSession } =
     useBackpacks();
 
   const existing = id ? getNote(id) : null;
   const isNew = !id;
+  const draftKey = `${storageKeyForUser(user)}_draft_v1`;
+  const savedRef = useRef(false);
+  const [draftError, setDraftError] = useState(false);
   const [draft, setDraft] = useState(() => {
     const requested = params.get("backpack");
+    if (isNew) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(draftKey));
+        if (saved && !getNote(saved.id)) return saved;
+      } catch {
+        // An unusable draft does not prevent opening the editor.
+      }
+    }
     return {
+      id: uid(),
       title: "",
       text: "",
       redaction: false,
       backpackId: backpacks.some((b) => b.id === requested) ? requested : null,
     };
   });
+  const currentDraft = useRef(draft);
+
+  function updateDraft(transform) {
+    const next = transform(currentDraft.current);
+    currentDraft.current = next;
+    setDraft(next);
+    try {
+      localStorage.setItem(draftKey, JSON.stringify(next));
+      setDraftError(false);
+    } catch {
+      setDraftError(true);
+    }
+  }
+
+  function clearDraft() {
+    try {
+      localStorage.removeItem(draftKey);
+    } catch {
+      // The stable note ID also prevents a stale draft from being saved twice.
+    }
+  }
+
   const [menuOpen, setMenuOpen] = useState(false);
   const textareaRef = useRef(null);
   const { getAccessToken } = useAuth();
   // Audio upload: { status: "loading" | "ready" | "error", fileName, text, error }.
   // The transcript is only a preview until the user taps "Insert into note".
   const [upload, setUpload] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState(null);
+  const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef(null);
+  useEffect(() => () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
   const uploadAbortRef = useRef(null);
   useEffect(() => () => uploadAbortRef.current?.abort(), []);
 
@@ -60,7 +103,7 @@ export default function NoteScreen() {
 
   // useDictation keeps the latest callback in a ref, so this needn't be memoized.
   const dictation = useDictation((chunk) => {
-    if (isNew) setDraft((d) => ({ ...d, text: `${d.text}${chunk}`.replace(/\n{3,}/g, "\n\n") }));
+    if (isNew) updateDraft((d) => ({ ...d, text: `${d.text}${chunk}`.replace(/\n{3,}/g, "\n\n") }));
     else appendToNote(id, chunk);
   });
   const { start: startDictation } = dictation;
@@ -94,16 +137,17 @@ export default function NoteScreen() {
   }
 
   function patch(fields) {
-    if (isNew) setDraft((d) => ({ ...d, ...fields }));
+    if (isNew) updateDraft((d) => ({ ...d, ...fields }));
     else updateNote(existing.id, fields);
   }
 
-  const canSave = isNew && Boolean(draft.backpackId) && (draft.text.trim() || draft.title.trim());
+  const canSave = isNew && Boolean(backpack) && (draft.text.trim() || draft.title.trim());
 
   function handleSave() {
-    if (!canSave) return;
+    if (!canSave || savedRef.current) return;
+    savedRef.current = true;
     dictation.stop();
-    createNote({ backpackId: draft.backpackId, title: draft.title, text: draft.text, redaction: draft.redaction });
+    if (createNote(currentDraft.current)) clearDraft();
     navigate(`/b/${draft.backpackId}`, { replace: true });
   }
 
@@ -132,17 +176,30 @@ export default function NoteScreen() {
     fileInputRef.current?.click();
   }
 
-  async function handleAudioFile(e) {
-    const file = e.target.files?.[0];
-    e.target.value = ""; // allow picking the same file again
-    if (!file) return;
+  function handleAudioFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) processAudio(file);
+  }
+
+  function handleDrop(event) {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    setDragging(false);
+    const file = event.dataTransfer.files[0];
+    if (file) processAudio(file);
+  }
+
+  async function processAudio(file) {
+    dictation.stop();
+    setPreviewUrl(audioContentType(file) && file.size ? URL.createObjectURL(file) : null);
     uploadAbortRef.current?.abort();
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     const { language, lyricsLineBreaks: lyrics } = dictation;
     setUpload({ status: "loading", fileName: file.name, text: "", error: "" });
     try {
-      const raw = await transcribeAudioFile(file, { language, lyrics, getAccessToken, signal: controller.signal });
+      const raw = await transcribeAudioFile(file, { language, lyrics, getAccessToken: () => getAccessToken(user.id), signal: controller.signal });
       if (controller.signal.aborted) return;
       const text = formatUploadedTranscript(raw, { lyrics });
       setUpload({
@@ -161,13 +218,14 @@ export default function NoteScreen() {
     uploadAbortRef.current?.abort();
     uploadAbortRef.current = null;
     setUpload(null);
+    setPreviewUrl(null);
   }
 
   // Adds the reviewed transcript below the existing text. Never replaces it.
   function insertTranscript() {
     const text = upload?.text?.trim();
     if (!text) return;
-    if (isNew) setDraft((d) => ({ ...d, text: `${d.text}${appendSeparator(d.text)}${text}` }));
+    if (isNew) updateDraft((d) => ({ ...d, text: `${d.text}${appendSeparator(d.text)}${text}` }));
     else appendToNote(existing.id, `${appendSeparator(existing.text ?? "")}${text}`);
     closeUpload();
   }
@@ -175,10 +233,21 @@ export default function NoteScreen() {
   const editorValue = withInterim(note.text ?? "", dictation.interim, dictation.lyricsLineBreaks);
 
   return (
-    <div className="bp-screen bp-note">
+    <div
+      className={`bp-screen bp-note${dragging ? " bp-audio-drag" : ""}`}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false);
+      }}
+      onDrop={handleDrop}
+    >
       {isNew ? (
         <TopBar
-          left={<TextButton onClick={() => navigate(-1)}>Cancel</TextButton>}
+          left={<TextButton onClick={() => navigate(-1)}>Back</TextButton>}
           title="New Note"
           right={
             <TextButton variant="pill" onClick={handleSave} disabled={!canSave}>
@@ -208,6 +277,7 @@ export default function NoteScreen() {
           <input
             className="bp-input"
             placeholder="Title (optional)"
+            maxLength={500}
             value={draft.title}
             onChange={(e) => patch({ title: e.target.value })}
           />
@@ -238,6 +308,7 @@ export default function NoteScreen() {
             className="bp-note-title"
             value={existing.title}
             placeholder="Untitled"
+            maxLength={500}
             onChange={(e) => patch({ title: e.target.value })}
             aria-label="Title"
           />
@@ -253,10 +324,19 @@ export default function NoteScreen() {
         </div>
       )}
 
+      {draftError ? <p role="status">This device could not save the draft. Keep this page open.</p> : null}
+      {isNew && (draft.title || draft.text) ? (
+        <TextButton onClick={() => {
+          if (!confirm("Discard this draft?")) return;
+          clearDraft();
+          navigate("/", { replace: true });
+        }}>Discard draft</TextButton>
+      ) : null}
       <textarea
         ref={textareaRef}
         className="bp-editor"
         placeholder="Start writing..."
+        maxLength={1_000_000}
         value={editorValue}
         onChange={(e) => patch({ text: e.target.value })}
         readOnly={dictation.isRecording}
@@ -320,6 +400,7 @@ export default function NoteScreen() {
       />
       <TranscriptPreview
         upload={upload}
+        previewUrl={previewUrl}
         onChange={(text) => setUpload((u) => ({ ...u, text }))}
         onInsert={insertTranscript}
         onClose={closeUpload}
@@ -329,11 +410,12 @@ export default function NoteScreen() {
   );
 }
 
-function TranscriptPreview({ upload, onChange, onInsert, onClose, onRetry }) {
+function TranscriptPreview({ upload, previewUrl, onChange, onInsert, onClose, onRetry }) {
   if (!upload) return null;
   return (
     <Sheet open onClose={upload.status === "ready" ? undefined : onClose} title="Transcript preview">
       <p className="bp-preview-meta">{upload.fileName}</p>
+      {previewUrl ? <audio className="bp-audio-player" controls preload="metadata" src={previewUrl} /> : null}
       {upload.status === "loading" ? <p className="bp-listening">Transcribing… this can take a minute.</p> : null}
       {upload.status === "error" ? <p className="bp-preview-error">{upload.error}</p> : null}
       {upload.status === "ready" ? (
