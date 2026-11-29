@@ -78,6 +78,11 @@ export function parseNote(id, body) {
   };
 }
 
+function expectedVersion(req) {
+  const expected = req.get("x-brain-drain-base");
+  return [expected !== undefined, expected === "new" ? null : time(expected, "Expected version")];
+}
+
 function iso(d) {
   return d instanceof Date ? d.toISOString() : d ? new Date(d).toISOString() : null;
 }
@@ -111,8 +116,8 @@ function noteRow(r) {
   };
 }
 
-// Last write wins on the client's updatedAt, so a stale write replayed from an
-// offline device can't clobber newer data (and can't resurrect a newer delete).
+// Sync requests carry an expected revision. Clients without that header retain
+// the original timestamp ordering. A tombstone always blocks an upsert.
 const UPSERT_BACKPACK = `
   INSERT INTO brain_drain.backpacks
     (user_id, id, name, icon, color, description, is_locked, password_hash, extra, created_at, updated_at, deleted_at)
@@ -121,7 +126,19 @@ const UPSERT_BACKPACK = `
     name = EXCLUDED.name, icon = EXCLUDED.icon, color = EXCLUDED.color, description = EXCLUDED.description,
     is_locked = EXCLUDED.is_locked, password_hash = EXCLUDED.password_hash, extra = EXCLUDED.extra,
     updated_at = EXCLUDED.updated_at, deleted_at = NULL
-  WHERE brain_drain.backpacks.updated_at <= EXCLUDED.updated_at
+  WHERE brain_drain.backpacks.deleted_at IS NULL AND (
+    (NOT $12::boolean AND brain_drain.backpacks.updated_at <= EXCLUDED.updated_at)
+    OR ($12::boolean AND (
+      date_trunc('milliseconds', brain_drain.backpacks.updated_at) = $13::timestamptz
+      OR (brain_drain.backpacks.updated_at = EXCLUDED.updated_at AND
+        (brain_drain.backpacks.name, brain_drain.backpacks.icon, brain_drain.backpacks.color,
+         brain_drain.backpacks.description, brain_drain.backpacks.is_locked,
+         brain_drain.backpacks.password_hash, brain_drain.backpacks.extra)
+        IS NOT DISTINCT FROM
+        (EXCLUDED.name, EXCLUDED.icon, EXCLUDED.color, EXCLUDED.description,
+         EXCLUDED.is_locked, EXCLUDED.password_hash, EXCLUDED.extra))
+    ))
+  )
   RETURNING *`;
 
 const UPSERT_NOTE = `
@@ -131,7 +148,17 @@ const UPSERT_NOTE = `
   ON CONFLICT (user_id, id) DO UPDATE SET
     backpack_id = EXCLUDED.backpack_id, title = EXCLUDED.title, body = EXCLUDED.body, pinned = EXCLUDED.pinned,
     redaction = EXCLUDED.redaction, extra = EXCLUDED.extra, updated_at = EXCLUDED.updated_at, deleted_at = NULL
-  WHERE brain_drain.notes.updated_at <= EXCLUDED.updated_at
+  WHERE brain_drain.notes.deleted_at IS NULL AND (
+    (NOT $11::boolean AND brain_drain.notes.updated_at <= EXCLUDED.updated_at)
+    OR ($11::boolean AND (
+      date_trunc('milliseconds', brain_drain.notes.updated_at) = $12::timestamptz
+      OR (brain_drain.notes.updated_at = EXCLUDED.updated_at AND
+        (brain_drain.notes.backpack_id, brain_drain.notes.title, brain_drain.notes.body,
+         brain_drain.notes.pinned, brain_drain.notes.redaction, brain_drain.notes.extra)
+        IS NOT DISTINCT FROM
+        (EXCLUDED.backpack_id, EXCLUDED.title, EXCLUDED.body, EXCLUDED.pinned, EXCLUDED.redaction, EXCLUDED.extra))
+    ))
+  )
   RETURNING *`;
 
 const backpackParams = (userId, b) => [
@@ -151,12 +178,13 @@ async function loadState(db, userId) {
       "SELECT * FROM brain_drain.notes WHERE user_id = $1 AND deleted_at IS NULL ORDER BY updated_at DESC, id",
       [userId]
     ),
-    db.query("SELECT home_ids, imported_at FROM brain_drain.user_settings WHERE user_id = $1", [userId]),
+    db.query("SELECT home_ids, imported_at, updated_at FROM brain_drain.user_settings WHERE user_id = $1", [userId]),
   ]);
   return {
     backpacks: backpacks.rows.map(backpackRow),
     notes: notes.rows.map(noteRow),
     homeIds: settings.rows[0]?.home_ids ?? null,
+    settingsVersion: iso(settings.rows[0]?.updated_at),
     importedAt: iso(settings.rows[0]?.imported_at),
   };
 }
@@ -197,7 +225,9 @@ export function createApp({
 
   const health = async (_req, res) => {
     try {
-      await pool.query("SELECT 1");
+      await pool.query(`SELECT 1 FROM brain_drain.backpacks LIMIT 0`);
+      await pool.query(`SELECT 1 FROM brain_drain.notes LIMIT 0`);
+      await pool.query(`SELECT 1 FROM brain_drain.user_settings LIMIT 0`);
       res.json({ ok: true, db: "connected" });
     } catch {
       res.status(503).json({ ok: false, db: "unavailable" });
@@ -207,6 +237,10 @@ export function createApp({
   app.get("/api/health", health);
 
   const api = express.Router();
+  api.use((_req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    next();
+  });
   api.use(authenticate);
 
   api.get("/state", async (req, res) => {
@@ -215,54 +249,92 @@ export function createApp({
 
   api.put("/backpacks/:id", async (req, res) => {
     const b = parseBackpack(req.params.id, req.body);
-    const { rows } = await pool.query(UPSERT_BACKPACK, backpackParams(req.userId, b));
-    // No row back means our copy is older than what's stored: report the stored one.
+    const { rows } = await pool.query(UPSERT_BACKPACK, [...backpackParams(req.userId, b), ...expectedVersion(req)]);
+    // No row means the expected revision was superseded or deleted.
     res.json({ applied: rows.length > 0 });
   });
 
   api.delete("/backpacks/:id", async (req, res) => {
     const id = str(req.params.id, LIMITS.id, "id", { required: true });
     const at = time(req.query.at, "at") ?? new Date();
-    await inTransaction(pool, async (db) => {
+    const [conditional, base] = expectedVersion(req);
+    const applied = await inTransaction(pool, async (db) => {
+      const { rows: [backpack] } = await db.query(
+        "SELECT updated_at, deleted_at FROM brain_drain.backpacks WHERE user_id = $1 AND id = $2 FOR UPDATE",
+        [req.userId, id]
+      );
+      if (!backpack) return false;
+      if (backpack.deleted_at) return iso(backpack.deleted_at) === at.toISOString();
+      if (conditional) {
+        if (iso(backpack.updated_at) !== iso(base)) return false;
+        if (!Array.isArray(req.body?.notes) || req.body.notes.some((note) => typeof note?.id !== "string" || typeof note.updatedAt !== "string")) {
+          throw new BadRequest("Expected note revisions are required.");
+        }
+        const expected = new Map(req.body.notes.map((note) => [note.id, note.updatedAt]));
+        const { rows } = await db.query(
+          "SELECT id, updated_at FROM brain_drain.notes WHERE user_id = $1 AND backpack_id = $2 AND deleted_at IS NULL FOR UPDATE",
+          [req.userId, id]
+        );
+        if (rows.length !== expected.size || rows.some((note) => expected.get(note.id) !== iso(note.updated_at))) return false;
+      } else if (new Date(backpack.updated_at) > at) {
+        return false;
+      }
       await db.query(
-        `UPDATE brain_drain.backpacks SET deleted_at = $3, updated_at = $3
-         WHERE user_id = $1 AND id = $2 AND deleted_at IS NULL AND updated_at <= $3`,
+        "UPDATE brain_drain.backpacks SET deleted_at = $3, updated_at = $3 WHERE user_id = $1 AND id = $2",
         [req.userId, id, at]
       );
       await db.query(
         `UPDATE brain_drain.notes SET deleted_at = $3, updated_at = $3
-         WHERE user_id = $1 AND backpack_id = $2 AND deleted_at IS NULL AND updated_at <= $3`,
-        [req.userId, id, at]
+         WHERE user_id = $1 AND backpack_id = $2 AND deleted_at IS NULL AND ($4::boolean OR updated_at <= $3)`,
+        [req.userId, id, at, conditional]
       );
+      return true;
     });
-    res.json({ ok: true });
+    res.json({ ok: true, applied });
   });
 
   api.put("/notes/:id", async (req, res) => {
     const n = parseNote(req.params.id, req.body);
-    const { rows } = await pool.query(UPSERT_NOTE, noteParams(req.userId, n));
-    res.json({ applied: rows.length > 0 });
+    const version = expectedVersion(req);
+    const applied = await inTransaction(pool, async (db) => {
+      const { rows: [parent] } = await db.query(
+        "SELECT deleted_at FROM brain_drain.backpacks WHERE user_id = $1 AND id = $2 FOR UPDATE",
+        [req.userId, n.backpackId]
+      );
+      if (parent?.deleted_at) return false;
+      const { rowCount } = await db.query(UPSERT_NOTE, [...noteParams(req.userId, n), ...version]);
+      return rowCount > 0;
+    });
+    res.json({ applied });
   });
 
   api.delete("/notes/:id", async (req, res) => {
     const id = str(req.params.id, LIMITS.id, "id", { required: true });
     const at = time(req.query.at, "at") ?? new Date();
-    await pool.query(
+    const { rowCount } = await pool.query(
       `UPDATE brain_drain.notes SET deleted_at = $3, updated_at = $3
-       WHERE user_id = $1 AND id = $2 AND deleted_at IS NULL AND updated_at <= $3`,
-      [req.userId, id, at]
+       WHERE user_id = $1 AND id = $2 AND (
+         deleted_at = $3 OR (deleted_at IS NULL AND
+           (CASE WHEN $4::boolean THEN date_trunc('milliseconds', updated_at) = $5 ELSE updated_at <= $3 END))
+       )`,
+      [req.userId, id, at, ...expectedVersion(req)]
     );
-    res.json({ ok: true });
+    res.json({ ok: true, applied: rowCount > 0 });
   });
 
   api.put("/settings", async (req, res) => {
     const homeIds = parseHomeIds(req.body?.homeIds);
-    await pool.query(
-      `INSERT INTO brain_drain.user_settings (user_id, home_ids, updated_at) VALUES ($1, $2::jsonb, now())
-       ON CONFLICT (user_id) DO UPDATE SET home_ids = EXCLUDED.home_ids, updated_at = now()`,
-      [req.userId, JSON.stringify(homeIds)]
+    const [conditional, base] = expectedVersion(req);
+    const at = time(req.body?.updatedAt, "updatedAt") ?? new Date();
+    const { rowCount } = await pool.query(
+      `INSERT INTO brain_drain.user_settings (user_id, home_ids, updated_at) VALUES ($1, $2::jsonb, $3)
+       ON CONFLICT (user_id) DO UPDATE SET home_ids = EXCLUDED.home_ids, updated_at = EXCLUDED.updated_at
+       WHERE NOT $4::boolean
+         OR date_trunc('milliseconds', brain_drain.user_settings.updated_at) = $5::timestamptz
+         OR (brain_drain.user_settings.updated_at = $3 AND brain_drain.user_settings.home_ids = $2::jsonb)`,
+      [req.userId, JSON.stringify(homeIds), at, conditional, base]
     );
-    res.json({ ok: true });
+    res.json({ ok: true, applied: rowCount > 0 });
   });
 
   // One-time (per device) upload of data that used to live only in localStorage.
@@ -302,9 +374,7 @@ export function createApp({
       await db.query(
         `INSERT INTO brain_drain.user_settings (user_id, home_ids, imported_at) VALUES ($1, COALESCE($2::jsonb, '[]'::jsonb), now())
          ON CONFLICT (user_id) DO UPDATE SET
-           imported_at = COALESCE(brain_drain.user_settings.imported_at, now()),
-           home_ids = CASE WHEN brain_drain.user_settings.home_ids = '[]'::jsonb AND $2::jsonb IS NOT NULL
-                           THEN $2::jsonb ELSE brain_drain.user_settings.home_ids END`,
+           imported_at = COALESCE(brain_drain.user_settings.imported_at, now())`,
         [req.userId, homeIds ? JSON.stringify(homeIds) : null]
       );
       return { insertedBackpacks, insertedNotes };
@@ -363,6 +433,9 @@ export function createApp({
 
   // Production: serve the built SPA from the same origin as the API.
   if (staticDir && existsSync(staticDir)) {
+    app.get("/sw.js", (_req, res) => {
+      res.set("Cache-Control", "no-cache").sendFile("sw.js", { root: staticDir });
+    });
     app.use(express.static(staticDir, { index: false, maxAge: "1h" }));
     app.get("/{*splat}", (_req, res) => res.sendFile("index.html", { root: staticDir }));
   }
@@ -377,7 +450,7 @@ export function createApp({
       res.status(413).json({ error: "Request is too large." });
       return;
     }
-    logger.error("[api] unexpected error:", err?.message ?? err);
+    logger.error("[api] unexpected error:", err?.code ?? err?.name ?? "unknown");
     res.status(500).json({ error: "Something went wrong on the server." });
   });
 

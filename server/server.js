@@ -3,7 +3,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./app.js";
 import { createNeonAuthMiddleware } from "./auth.js";
-import { createPool, migrate } from "./db.js";
+import { createPool } from "./db.js";
 import { createOpenAITranscriber } from "./transcribe.js";
 
 const PORT = Number(process.env.PORT ?? 3001);
@@ -11,13 +11,7 @@ const authUrl = (process.env.NEON_AUTH_URL ?? process.env.VITE_NEON_AUTH_URL ?? 
 
 const pool = createPool(process.env.DATABASE_URL);
 
-try {
-  await migrate(pool);
-  console.log("[db] schema ready");
-} catch (err) {
-  // Keep serving so /health can report the problem; API calls will fail with 500.
-  console.error("[db] could not apply schema:", err.message);
-}
+pool.on("error", (error) => console.error("[db] idle connection failed:", error.code ?? error.name));
 
 const app = createApp({
   pool,

@@ -8,7 +8,7 @@ try {
   await migrate(pool);
   console.log("[db] schema is up to date (nothing was dropped or reset).");
 } catch (err) {
-  console.error("[db] migration failed:", err.message);
+  console.error("[db] migration failed:", err.code ?? err.name);
   process.exitCode = 1;
 } finally {
   await pool.end();

@@ -5,12 +5,18 @@ const { Pool } = pg;
 
 export function createPool(connectionString) {
   if (!connectionString) {
-    throw new Error("DATABASE_URL is not set. Add your Neon connection string to .env (see SETUP.md).");
+    throw new Error("DATABASE_URL is not set. See README.md for Neon setup.");
   }
-  const needsSsl = /sslmode=(require|verify-full|verify-ca)/.test(connectionString) || /\.neon\.tech/.test(connectionString);
+  const url = new URL(connectionString);
+  const neon = url.hostname.endsWith(".neon.tech");
+  const sslMode = url.searchParams.get("sslmode");
+  if (neon && sslMode === "disable") throw new Error("Neon requires TLS.");
+  if (neon) url.searchParams.delete("sslmode");
   return new Pool({
-    connectionString,
-    ssl: needsSsl ? { rejectUnauthorized: true } : undefined,
+    connectionString: url.toString(),
+    ssl: neon ? { rejectUnauthorized: true } : undefined,
+    enableChannelBinding: true,
+    connectionTimeoutMillis: 10_000,
     max: 5,
     idleTimeoutMillis: 30_000,
   });

@@ -65,10 +65,10 @@ function makeNotebook(name, createdAt, extra = {}) {
   return { id: uid(), name, createdAt, isLocked: false, passwordHash: null, ...extra };
 }
 
-function seedState() {
+export function seedState() {
   // Stagger createdAt so "oldest first" keeps the default order.
   const base = Date.now();
-  const notebooks = DEFAULT_BACKPACKS.map((b, i) => makeNotebook(b.name, new Date(base + i).toISOString(), b));
+  const notebooks = DEFAULT_BACKPACKS.map((b, i) => makeNotebook(b.name, new Date(base + i).toISOString(), { ...b, id: `starter-${i + 1}` }));
   return {
     notebooks,
     activeNotebookId: null,

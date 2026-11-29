@@ -15,6 +15,24 @@ const AuthContext = createContext(null);
 
 // Don't hammer the auth server when iOS fires focus + visibilitychange + pageshow together.
 const RESUME_RECHECK_MS = 15_000;
+const OFFLINE_USER_KEY = "brain-drain-offline-user";
+function offlineUser() {
+  try {
+    return JSON.parse(sessionStorage.getItem(OFFLINE_USER_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function rememberOfflineUser(user) {
+  try {
+    if (user) sessionStorage.setItem(OFFLINE_USER_KEY, JSON.stringify(user));
+    else sessionStorage.removeItem(OFFLINE_USER_KEY);
+  } catch {
+    // Offline reload requires browser session storage.
+  }
+}
+
 const VERIFIER_PARAM = "neon_auth_session_verifier";
 
 function hasOAuthVerifierInUrl() {
@@ -39,6 +57,7 @@ function userFromSession(session) {
 
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
+  const [offlineSession, setOfflineSession] = useState(null);
   const [isReady, setIsReady] = useState(false);
   // Why the last automatic sign-in attempt failed, for the login screen to show.
   const [authError, setAuthError] = useState(null);
@@ -48,7 +67,7 @@ export function AuthProvider({ children }) {
     github: null,
   });
 
-  const user = useMemo(() => userFromSession(session), [session]);
+  const user = useMemo(() => userFromSession(session) ?? offlineSession, [session, offlineSession]);
 
   // Single source of truth: Neon's get-session. It returns the short-lived JWT
   // (session.token, via the set-auth-jwt header) and consumes the
@@ -63,6 +82,8 @@ export function AuthProvider({ children }) {
     try {
       const fetched = await neonGetSession();
       const next = fetched?.user?.id ? fetched : null;
+      setOfflineSession(null);
+      rememberOfflineUser(next?.access_token ? userFromSession(next) : null);
       setSession(next);
       if (completingOAuth) {
         removeOAuthVerifierFromUrl();
@@ -74,8 +95,13 @@ export function AuthProvider({ children }) {
         removeOAuthVerifierFromUrl();
         setAuthError(describeAuthError(error, { duringOAuth: true }));
       }
-      if (error?.isNetworkError || (error?.status ?? 0) >= 500) return undefined;
+      if (error?.isNetworkError || (error?.status ?? 0) >= 500) {
+        if (navigator.onLine === false && !completingOAuth) setOfflineSession(offlineUser());
+        return undefined;
+      }
       // A 4xx from get-session means there's no valid session.
+      rememberOfflineUser(null);
+      setOfflineSession(null);
       setSession(null);
       return null;
     }
@@ -106,18 +132,21 @@ export function AuthProvider({ children }) {
     document.addEventListener("visibilitychange", onResume);
     window.addEventListener("focus", onResume);
     window.addEventListener("pageshow", onResume);
+    window.addEventListener("online", refreshSession);
     return () => {
       document.removeEventListener("visibilitychange", onResume);
       window.removeEventListener("focus", onResume);
       window.removeEventListener("pageshow", onResume);
+      window.removeEventListener("online", refreshSession);
     };
   }, [refreshSession]);
 
   // For API calls. The SDK caches the session until shortly before the JWT
   // expires, so this is cheap and always returns a usable token (or null).
-  const getAccessToken = useCallback(async () => {
+  const getAccessToken = useCallback(async (expectedUserId) => {
     const current = await refreshSession();
     if (current === undefined) throw new Error("Can't reach the sign-in service.");
+    if (expectedUserId && current?.user?.id !== expectedUserId) return null;
     return current?.access_token ?? null;
   }, [refreshSession]);
 
@@ -153,6 +182,8 @@ export function AuthProvider({ children }) {
     } catch {
       // Ignore network/auth errors and clear local session either way.
     } finally {
+      rememberOfflineUser(null);
+      setOfflineSession(null);
       setSession(null);
     }
   }, []);
@@ -193,6 +224,7 @@ export function AuthProvider({ children }) {
       isReady,
       authError,
       clearAuthError,
+      canOpenOffline: Boolean(offlineSession),
       isAuthenticated: Boolean(session?.access_token && user?.id),
       signIn,
       signUp,
@@ -219,6 +251,7 @@ export function AuthProvider({ children }) {
       refreshSession,
       getAccessToken,
       providerAvailability,
+      offlineSession,
     ]
   );
 

@@ -1,4 +1,4 @@
--- Brain Drain schema. Additive and idempotent: safe to run on every boot.
+-- Brain Drain schema. Additive and idempotent: run explicitly via npm run db:migrate.
 -- Never add DROP / TRUNCATE / destructive ALTERs here. New columns go in as
 -- `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`.
 --

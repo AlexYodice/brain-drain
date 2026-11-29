@@ -830,3 +830,19 @@
     animation: none;
   }
 }
+
+.bp-sync-status {
+  margin: 0;
+  padding: 0.45rem 1rem;
+  text-align: center;
+  font-size: 0.8rem;
+}
+
+.bp-audio-player {
+  width: 100%;
+}
+
+.bp-audio-drag {
+  outline: 2px dashed currentColor;
+  outline-offset: -4px;
+}

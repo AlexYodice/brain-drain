@@ -21,11 +21,11 @@ async function tokenFor(sub, key = privateKey, exp = "5m") {
     .sign(key);
 }
 
-async function call(method, path, { user = "alice", body, token } = {}) {
+async function call(method, path, { user = "alice", body, token, base } = {}) {
   const auth = token === undefined ? `Bearer ${await tokenFor(user)}` : token;
   const res = await fetch(`${baseUrl}${path}`, {
     method,
-    headers: { "content-type": "application/json", ...(auth ? { authorization: auth } : {}) },
+    headers: { "content-type": "application/json", ...(auth ? { authorization: auth } : {}), ...(base ? { "x-brain-drain-base": base } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, json: await res.json().catch(() => null) };
@@ -79,7 +79,7 @@ describe("backpacks and notes", () => {
   test("new account starts empty", async () => {
     const { status, json } = await call("GET", "/api/state", { user: "fresh" });
     assert.equal(status, 200);
-    assert.deepEqual(json, { backpacks: [], notes: [], homeIds: null, importedAt: null });
+    assert.deepEqual(json, { backpacks: [], notes: [], homeIds: null, settingsVersion: null, importedAt: null });
   });
 
   test("create, update, read back, redaction flag persists", async () => {
@@ -113,6 +113,33 @@ describe("backpacks and notes", () => {
     assert.equal(json.notes[0].text, "First page, edited");
   });
 
+  test("device retries are idempotent and concurrent edits are preserved", async () => {
+    const user = "two-devices";
+    const path = "/api/notes/shared";
+    const first = { notebookId: "bp1", text: "original", updatedAt: "2026-11-01T10:00:00.000Z" };
+    const edit = { ...first, text: "device one", updatedAt: "2026-11-01T10:00:01.000Z" };
+    assert.equal((await call("PUT", path, { user, base: "new", body: first })).json.applied, true);
+    assert.equal((await call("PUT", path, { user, base: first.updatedAt, body: edit })).json.applied, true);
+    assert.equal((await call("PUT", path, { user, base: first.updatedAt, body: edit })).json.applied, true);
+    assert.equal((await call("PUT", path, { user, base: first.updatedAt, body: { ...edit, text: "device two" } })).json.applied, false);
+    const deletion = `${path}?at=2026-11-01T10:00:02.000Z`;
+    assert.equal((await call("DELETE", deletion, { user, base: first.updatedAt })).json.applied, false);
+    assert.equal((await call("DELETE", deletion, { user, base: edit.updatedAt })).json.applied, true);
+    assert.equal((await call("DELETE", deletion, { user, base: edit.updatedAt })).json.applied, true);
+    assert.equal((await call("PUT", path, { user, base: "new", body: edit })).json.applied, false);
+    assert.deepEqual((await call("GET", "/api/state", { user })).json.notes, []);
+  });
+
+  test("home selection rejects writes from a stale device", async () => {
+    const user = "settings-sync";
+    const body = { homeIds: ["bp1"], updatedAt: "2026-11-01T10:00:00.000Z" };
+    const path = "/api/settings";
+    assert.equal((await call("PUT", path, { user, base: "new", body })).json.applied, true);
+    assert.equal((await call("PUT", path, { user, base: "new", body })).json.applied, true);
+    assert.equal((await call("PUT", path, { user, base: "new", body: { ...body, homeIds: [] } })).json.applied, false);
+    assert.deepEqual((await call("GET", "/api/state", { user })).json.homeIds, ["bp1"]);
+  });
+
   test("users cannot see each other's data", async () => {
     const { json } = await call("GET", "/api/state", { user: "mallory" });
     assert.equal(json.backpacks.length, 0);
@@ -133,6 +160,20 @@ describe("backpacks and notes", () => {
     // Rows are tombstoned, not removed.
     const raw = await pool.query("SELECT deleted_at FROM brain_drain.notes WHERE user_id = 'alice' AND id = 'n2'");
     assert.ok(raw.rows[0].deleted_at);
+  });
+
+  test("backpack deletion checks the note revisions seen by the device", async () => {
+    const user = "backpack-delete-sync";
+    const updatedAt = "2026-11-01T10:00:00.000Z";
+    const path = "/api/backpacks/shared?at=2026-11-01T10:00:02.000Z";
+    await call("PUT", "/api/backpacks/shared", { user, base: "new", body: { name: "Shared", updatedAt } });
+    await call("PUT", "/api/notes/new", { user, base: "new", body: { notebookId: "shared", text: "second device", updatedAt } });
+    assert.equal((await call("DELETE", path, { user, base: updatedAt, body: { notes: [] } })).json.applied, false);
+    assert.equal((await call("GET", "/api/state", { user })).json.notes.length, 1);
+    const body = { notes: [{ id: "new", updatedAt }] };
+    assert.equal((await call("DELETE", path, { user, base: updatedAt, body })).json.applied, true);
+    assert.equal((await call("DELETE", path, { user, base: updatedAt, body })).json.applied, true);
+    assert.equal((await call("PUT", "/api/notes/late", { user, base: "new", body: { notebookId: "shared", updatedAt } })).json.applied, false);
   });
 
   test("delete note", async () => {

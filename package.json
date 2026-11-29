@@ -11,6 +11,9 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "dev:api": "node --watch server/server.js",
+    "db:inspect": "node server/database-ops.js inspect",
+    "db:backup": "node server/database-ops.js backup",
+    "db:restore": "node server/database-ops.js restore",
     "db:migrate": "node server/migrate.js",
     "test": "node --test --test-timeout=60000 \"server/**/*.test.js\" \"src/**/*.test.js\"",
     "start": "node server/server.js"

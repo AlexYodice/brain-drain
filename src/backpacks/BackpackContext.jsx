@@ -1,18 +1,15 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { HOME_LIMIT, loadState, saveState, sha256, storageKeyForUser, uid } from "./storage";
+import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import { HOME_LIMIT, sha256, uid } from "./storage";
+
+import { usePersistence } from "./usePersistence";
 
 const BackpackContext = createContext(null);
 
 export function BackpackProvider({ user, onLogout, children }) {
-  const storageKey = useMemo(() => storageKeyForUser(user), [user]);
-  const [state, setState] = useState(() => loadState(storageKey));
+  const { state, update: setState, status, conflict, hasRecovery, loading, downloadRecovery, resumeFromServer } = usePersistence(user);
   // Locked backpacks unlocked during this session only; never persisted.
   const [unlockedIds, setUnlockedIds] = useState(() => new Set());
-
-  useEffect(() => {
-    saveState(storageKey, state);
-  }, [state, storageKey]);
 
   const backpacks = state.notebooks;
   const notes = state.entries;
@@ -43,14 +40,14 @@ export function BackpackProvider({ user, onLogout, children }) {
     };
     setState((prev) => ({ ...prev, notebooks: [...prev.notebooks, backpack] }));
     return backpack;
-  }, []);
+  }, [setState]);
 
   const updateBackpack = useCallback((id, patch) => {
     setState((prev) => ({
       ...prev,
       notebooks: prev.notebooks.map((b) => (b.id === id ? { ...b, ...patch } : b)),
     }));
-  }, []);
+  }, [setState]);
 
   const deleteBackpack = useCallback((id) => {
     setState((prev) => ({
@@ -60,7 +57,7 @@ export function BackpackProvider({ user, onLogout, children }) {
       homeIds: prev.homeIds.filter((h) => h !== id),
       activeNotebookId: prev.activeNotebookId === id ? null : prev.activeNotebookId,
     }));
-  }, []);
+  }, [setState]);
 
   const toggleHome = useCallback((id) => {
     setState((prev) => {
@@ -68,12 +65,12 @@ export function BackpackProvider({ user, onLogout, children }) {
       if (prev.homeIds.length >= HOME_LIMIT) return prev;
       return { ...prev, homeIds: [...prev.homeIds, id] };
     });
-  }, []);
+  }, [setState]);
 
-  const createNote = useCallback(({ backpackId, title, text, redaction }) => {
+  const createNote = useCallback(({ id = uid(), backpackId, title, text, redaction }) => {
     const now = new Date().toISOString();
     const note = {
-      id: uid(),
+      id,
       notebookId: backpackId,
       title: title.trim() || "Untitled",
       text,
@@ -82,16 +79,17 @@ export function BackpackProvider({ user, onLogout, children }) {
       pinned: false,
       redaction: Boolean(redaction),
     };
-    setState((prev) => ({ ...prev, entries: [note, ...prev.entries], activeNotebookId: backpackId }));
-    return note;
-  }, []);
+    return setState((prev) => prev.entries.some((entry) => entry.id === id)
+      ? prev
+      : { ...prev, entries: [note, ...prev.entries], activeNotebookId: backpackId });
+  }, [setState]);
 
   const updateNote = useCallback((id, patch) => {
     setState((prev) => ({
       ...prev,
       entries: prev.entries.map((e) => (e.id === id ? { ...e, ...patch, updatedAt: new Date().toISOString() } : e)),
     }));
-  }, []);
+  }, [setState]);
 
   const appendToNote = useCallback((id, chunk) => {
     if (!chunk) return;
@@ -103,11 +101,11 @@ export function BackpackProvider({ user, onLogout, children }) {
           : e
       ),
     }));
-  }, []);
+  }, [setState]);
 
   const deleteNote = useCallback((id) => {
     setState((prev) => ({ ...prev, entries: prev.entries.filter((e) => e.id !== id) }));
-  }, []);
+  }, [setState]);
 
   // Lock flows keep the existing prompt + SHA-256 behavior from the old notebook menu.
   const unlockForSession = useCallback(async (backpack) => {
@@ -166,6 +164,12 @@ export function BackpackProvider({ user, onLogout, children }) {
     () => ({
       user,
       onLogout,
+      status,
+      conflict,
+      hasRecovery,
+      loading,
+      downloadRecovery,
+      resumeFromServer,
       backpacks,
       homeBackpacks,
       homeIds: state.homeIds,
@@ -189,6 +193,12 @@ export function BackpackProvider({ user, onLogout, children }) {
     [
       user,
       onLogout,
+      status,
+      conflict,
+      hasRecovery,
+      loading,
+      downloadRecovery,
+      resumeFromServer,
       backpacks,
       homeBackpacks,
       state.homeIds,
