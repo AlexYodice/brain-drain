@@ -1,5 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import { searchNotes } from "./noteSearch";
 import { HOME_LIMIT, sha256, uid } from "./storage";
 
 import { usePersistence } from "./usePersistence";
@@ -9,7 +10,7 @@ const BackpackContext = createContext(null);
 export function BackpackProvider({ user, onLogout, children }) {
   const { state, update: setState, status, conflict, hasRecovery, loading, downloadRecovery, resumeFromServer } = usePersistence(user);
   // Locked backpacks unlocked during this session only; never persisted.
-  const [unlockedIds, setUnlockedIds] = useState(() => new Set());
+  const [unlockedHashes, setUnlockedHashes] = useState(() => new Map());
 
   const backpacks = state.notebooks;
   const notes = state.entries;
@@ -18,8 +19,13 @@ export function BackpackProvider({ user, onLogout, children }) {
   const getNote = useCallback((id) => notes.find((n) => n.id === id) ?? null, [notes]);
   const notesIn = useCallback((backpackId) => notes.filter((n) => n.notebookId === backpackId), [notes]);
   const isOpenable = useCallback(
-    (backpack) => Boolean(backpack) && (!backpack.isLocked || unlockedIds.has(backpack.id)),
-    [unlockedIds]
+    (backpack) => Boolean(backpack) && (!backpack.isLocked || (unlockedHashes.has(backpack.id) && unlockedHashes.get(backpack.id) === backpack.passwordHash)),
+    [unlockedHashes]
+  );
+
+  const findNotes = useCallback(
+    (query) => searchNotes(notes, backpacks, query, isOpenable),
+    [notes, backpacks, isOpenable]
   );
 
   const homeBackpacks = useMemo(
@@ -121,7 +127,7 @@ export function BackpackProvider({ user, onLogout, children }) {
       alert("Could not verify password. Locked backpacks need HTTPS or localhost.");
       return false;
     }
-    setUnlockedIds((prev) => new Set(prev).add(backpack.id));
+    setUnlockedHashes((prev) => new Map(prev).set(backpack.id, backpack.passwordHash));
     return true;
   }, []);
 
@@ -134,8 +140,9 @@ export function BackpackProvider({ user, onLogout, children }) {
         return;
       }
       try {
-        updateBackpack(backpack.id, { isLocked: true, passwordHash: await sha256(pwd) });
-        setUnlockedIds((prev) => new Set(prev).add(backpack.id));
+        const passwordHash = await sha256(pwd);
+        updateBackpack(backpack.id, { isLocked: true, passwordHash });
+        setUnlockedHashes((prev) => new Map(prev).set(backpack.id, passwordHash));
       } catch {
         alert("Could not set password. Use HTTPS or localhost.");
       }
@@ -177,6 +184,7 @@ export function BackpackProvider({ user, onLogout, children }) {
       getBackpack,
       getNote,
       notesIn,
+      findNotes,
       isOpenable,
       createBackpack,
       updateBackpack,
@@ -206,6 +214,7 @@ export function BackpackProvider({ user, onLogout, children }) {
       getBackpack,
       getNote,
       notesIn,
+      findNotes,
       isOpenable,
       createBackpack,
       updateBackpack,

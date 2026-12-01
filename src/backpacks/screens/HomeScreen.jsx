@@ -1,14 +1,22 @@
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { useBackpacks } from "../BackpackContext";
 import Icon from "../Icon";
 import { BackpackCircle, IconButton, Sheet, SheetItem, TextButton } from "../ui";
 
 export default function HomeScreen() {
-  const { homeBackpacks, user, onLogout, unreadable } = useBackpacks();
+  const { homeBackpacks, user, onLogout, unreadable, findNotes } = useBackpacks();
   const navigate = useNavigate();
   const [sheet, setSheet] = useState(null);
+  const [query, setQuery] = useState("");
+  const searchInput = useRef(null);
+  const results = useMemo(() => findNotes(query), [findNotes, query]);
   const today = new Date();
+
+  function clearSearch() {
+    setQuery("");
+    searchInput.current?.focus();
+  }
 
   return (
     <div className="bp-screen bp-home">
@@ -21,6 +29,39 @@ export default function HomeScreen() {
         <br />
         {today.toLocaleDateString("en-US", { month: "2-digit", day: "2-digit", year: "numeric" })}
       </h1>
+
+      <section className="bp-home-search" role="search" aria-label="Note search">
+        <div className="bp-search">
+          <Icon name="search" size={18} />
+          <input
+            ref={searchInput}
+            type="search"
+            aria-label="Search all notes"
+            placeholder="Search notes"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && query) clearSearch();
+            }}
+          />
+          {query ? <IconButton icon="close" label="Clear search" onClick={clearSearch} /> : null}
+        </div>
+        {query.trim() ? (
+          results.length ? (
+            <ul className="bp-list bp-home-search-results" aria-label="Matching notes">
+              {results.map(({ id, title, backpackName, preview }) => (
+                <li key={id}>
+                  <Link className="bp-home-search-result" to={`/note/${encodeURIComponent(id)}`}>
+                    <span className="bp-home-search-title">{title}</span>
+                    <span className="bp-home-search-backpack">{backpackName}</span>
+                    {preview ? <span className="bp-home-search-preview">{preview}</span> : null}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="bp-home-search-empty" role="status">No matching notes</p>
+        ) : null}
+      </section>
 
       {unreadable ? (
         <p className="bp-warning">
