@@ -7,6 +7,7 @@ import { createPool } from "./db.js";
 import { createOpenAITranscriber } from "./transcribe.js";
 
 const PORT = Number(process.env.PORT ?? 3001);
+const HOST = process.env.HOST?.trim() || "127.0.0.1";
 const authUrl = (process.env.NEON_AUTH_URL ?? process.env.VITE_NEON_AUTH_URL ?? "").trim();
 
 const pool = createPool(process.env.DATABASE_URL);
@@ -24,6 +25,6 @@ const app = createApp({
 
 if (!process.env.OPENAI_API_KEY) console.warn("[transcribe] OPENAI_API_KEY is not set; audio upload is disabled.");
 
-app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`Server listening on ${HOST}:${PORT}`);
 });

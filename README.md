@@ -46,9 +46,12 @@ Restore accepts a trusted Brain Drain archive and requires a separate destinatio
 
 ## Deployment and iPhone installation
 
-After database inspection and schema setup, run `npm run build` and `npm start`. Express serves the built app, the same-origin API, and the service worker. Put it behind an HTTPS endpoint you control and register that origin plus the app's password-reset and OAuth return URLs with Neon Auth as applicable. Set the frontend Auth URL before building and inject the database and transcription credentials only into the server environment. Verify `/health`, sign-in, note creation, and reopening from a second device before relying on the deployment.
+Use the Mac as the host and Tailscale Serve for private HTTPS. The iPhone and Mac need to be signed into the same tailnet, and the Mac must stay awake with Brain Drain running. Use the free personal option if eligible. Express listens on loopback by default, and Tailscale Serve limits access to the tailnet. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
 
-On iPhone, open the HTTPS URL in Safari, use **Share → Add to Home Screen**, enable **Open as Web App** if offered, and tap **Add**. Open the installed app and sign in with the same Neon Auth account as the Mac. [Apple's iPhone installation guide](https://support.apple.com/guide/iphone/iphea86e5236/ios).
+1. After database inspection and schema setup, run `npm run build` and `npm start` on the Mac. Open `http://localhost:3001/health` to check the database connection. The server serves the app and API on the same origin. Set the frontend Auth URL before building and keep the database and transcription credentials in the server environment.
+2. Enable MagicDNS and HTTPS certificates in the Tailscale admin console. On the Mac, run `tailscale serve --bg http://127.0.0.1:3001` and read the private HTTPS URL from `tailscale serve status`. [Tailscale HTTPS setup](https://tailscale.com/docs/how-to/set-up-https-certificates).
+3. Add that exact HTTPS origin to the existing Neon Auth trusted domains. Use that origin for sign-in and password reset. Test your current login method on the Mac at the HTTPS URL first.
+4. On the iPhone, connect Tailscale and open the same HTTPS URL in Safari. Use **Share → Add to Home Screen**, enable **Open as Web App** if offered, and tap **Add**. Open the installed app and sign in to the same Brain Drain account. Create a throwaway note on the Mac, confirm it appears on the iPhone, and sync an edit back. [Apple's iPhone installation guide](https://support.apple.com/guide/iphone/iph42ab2f3a7/ios).
 
 ## Verification
 

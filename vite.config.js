@@ -30,8 +30,8 @@ export default defineConfig({
     // The browser calls /api on the Vite origin; Vite forwards to Express.
     // This also makes `npm run dev:phone` work from an iPhone on the LAN.
     proxy: {
-      '/api': 'http://localhost:3001',
-      '/health': 'http://localhost:3001',
+      '/api': 'http://127.0.0.1:3001',
+      '/health': 'http://127.0.0.1:3001',
     },
   },
 })
