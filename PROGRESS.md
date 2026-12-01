@@ -31,3 +31,9 @@
 - Prepared Render Starter as the always-on HTTPS host using the existing Neon database and authentication. This replaces Mac-hosted Tailscale as the preferred option when the Mac is off. README records the hosting settings and iPhone acceptance checks. The owner's approval for the plan and HTTPS endpoint is pending. No cloud deployment or purchase was made.
 
 - The owner selected Render Free for the iPhone trial. Added a Blueprint selecting a single free HTTPS web service and prompting for the existing Neon settings. Optional audio credentials are configured separately in Render. Render account authorization is pending.
+
+## Render Free deployment attempt
+
+- The owner authorized GitHub access limited to `AlexYodice/brain-drain`. The deployment blueprint is pushed on `feature/audio-transcription` at `3a7eaa8`. It selects one free Render web service, with auto-deploy off, HTTPS, the existing Neon database, and secrets entered in the Render dashboard.
+- This session has no connected Render tools or Render API credential, so the account authorization is not available to the deployment runner yet. No service has been created, no environment variables have been entered into Render, and no HTTPS URL exists.
+- Required owner action: connect the Render integration in ChatGPT, or open Render and create a Blueprint from `AlexYodice/brain-drain` on `feature/audio-transcription`. Confirm the plan is Free. Enter `VITE_NEON_AUTH_URL` and `DATABASE_URL` as dashboard secrets. Once Render assigns the HTTPS origin, add that exact origin to Neon Auth trusted domains. Then redeploy and verify `/health` and unauthenticated `/api/state` returns 401.
