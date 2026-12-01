@@ -29,3 +29,5 @@
 - A parameterized, read-only query found exactly one active note titled `something` in the School backpack on live Neon. No note body was returned.
 - Re-ran all 48 tests and the Chrome flow for opening a search result directly and omitting locked notes. Both passed.
 - Prepared Render Starter as the always-on HTTPS host using the existing Neon database and authentication. This replaces Mac-hosted Tailscale as the preferred option when the Mac is off. README records the hosting settings and iPhone acceptance checks. The owner's approval for the plan and HTTPS endpoint is pending. No cloud deployment or purchase was made.
+
+- The owner selected Render Free for the iPhone trial. Added a Blueprint selecting a single free HTTPS web service and prompting for the existing Neon settings. Optional audio credentials are configured separately in Render. Render account authorization is pending.

@@ -48,24 +48,11 @@ Restore accepts a trusted Brain Drain archive and requires a separate destinatio
 
 ### Hosted HTTPS with the Mac off
 
-Render Starter is the recommended option for an always-on Brain Drain web service. The included HTTPS URL can be opened from iPhone Safari. Keep the existing Neon database and Neon Auth branch so the same account can open existing notes. Render's free web service can test compatibility, with about a one-minute wake-up after 15 minutes idle. [Render pricing](https://render.com/pricing) · [Free service limits](https://render.com/docs/free) · [Managed TLS](https://render.com/docs/tls).
+The [Render Blueprint](render.yaml) provisions one free Node web service with managed HTTPS from `feature/audio-transcription`. It uses the existing Neon Postgres database and Neon Auth branch. Render Free sleeps after 15 minutes of inactivity and can take about one minute to wake on the first request. [Render free tier](https://render.com/docs/free) · [Managed TLS](https://render.com/docs/tls).
 
-After approval for the chosen compute plan and its public HTTPS endpoint, create one Render Node web service linked to the Brain Drain GitHub repository. Use these settings.
+In Render, connect the GitHub repository and create a Blueprint from the feature branch. Before applying it, confirm the plan shows one **Free** web service. Enter `DATABASE_URL` and the existing `VITE_NEON_AUTH_URL` in the Render dashboard. Add `OPENAI_API_KEY` separately as a server-only variable if audio upload is needed. Keep all credential values out of source control. [Render Blueprint setup](https://render.com/docs/infrastructure-as-code).
 
-| Setting | Value |
-| --- | --- |
-| Git branch | `feature/audio-transcription` until a main merge is approved |
-| Runtime | Node.js 24 |
-| Build command | `npm ci && npm run build` |
-| Start command | `npm start` |
-| Health check | `/health` |
-| `HOST` | `0.0.0.0` |
-| `PORT` | Render-provided |
-| `VITE_NEON_AUTH_URL` | The existing Neon Auth base URL, set before building |
-| `DATABASE_URL` | The existing Neon connection string, entered as a Render secret |
-| `OPENAI_API_KEY` | Optional transcription key, entered as a Render secret |
-
-Render provides the HTTPS origin. Add it to the existing Neon Auth trusted domains and keep the server-side API on that same app origin. Confirm `/health`, sign in from the Mac and from iPhone Safari using the existing account, open the existing School note, then add the web app to the iPhone Home Screen. Test that the installed app retains its session and syncs a note while the Mac is off. [Render web-service setup](https://render.com/docs/web-services).
+Add the exact assigned HTTPS origin to the existing Neon Auth trusted domains. Check that `/health` succeeds and `/api/state` returns HTTP 401 without a session. Sign in with the existing account on iPhone Safari, open the School note, add the web app to the Home Screen, and test its session and note sync while the Mac is off.
 
 ### Private access while the Mac is on
 

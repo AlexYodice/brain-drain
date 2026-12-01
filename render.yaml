@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: brain-drain
+    runtime: node
+    plan: free
+    region: ohio
+    branch: feature/audio-transcription
+    autoDeployTrigger: "off"
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 24.22.1
+      - key: HOST
+        value: 0.0.0.0
+      - key: VITE_NEON_AUTH_URL
+        sync: false
+      - key: DATABASE_URL
+        sync: false
