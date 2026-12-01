@@ -46,6 +46,29 @@ Restore accepts a trusted Brain Drain archive and requires a separate destinatio
 
 ## Deployment and iPhone installation
 
+### Hosted HTTPS with the Mac off
+
+Render Starter is the recommended option for an always-on Brain Drain web service. The included HTTPS URL can be opened from iPhone Safari. Keep the existing Neon database and Neon Auth branch so the same account can open existing notes. Render's free web service can test compatibility, with about a one-minute wake-up after 15 minutes idle. [Render pricing](https://render.com/pricing) · [Free service limits](https://render.com/docs/free) · [Managed TLS](https://render.com/docs/tls).
+
+After approval for the chosen compute plan and its public HTTPS endpoint, create one Render Node web service linked to the Brain Drain GitHub repository. Use these settings.
+
+| Setting | Value |
+| --- | --- |
+| Git branch | `feature/audio-transcription` until a main merge is approved |
+| Runtime | Node.js 24 |
+| Build command | `npm ci && npm run build` |
+| Start command | `npm start` |
+| Health check | `/health` |
+| `HOST` | `0.0.0.0` |
+| `PORT` | Render-provided |
+| `VITE_NEON_AUTH_URL` | The existing Neon Auth base URL, set before building |
+| `DATABASE_URL` | The existing Neon connection string, entered as a Render secret |
+| `OPENAI_API_KEY` | Optional transcription key, entered as a Render secret |
+
+Render provides the HTTPS origin. Add it to the existing Neon Auth trusted domains and keep the server-side API on that same app origin. Confirm `/health`, sign in from the Mac and from iPhone Safari using the existing account, open the existing School note, then add the web app to the iPhone Home Screen. Test that the installed app retains its session and syncs a note while the Mac is off. [Render web-service setup](https://render.com/docs/web-services).
+
+### Private access while the Mac is on
+
 Use the Mac as the host and Tailscale Serve for private HTTPS. The iPhone and Mac need to be signed into the same tailnet, and the Mac must stay awake with Brain Drain running. Use the free personal option if eligible. Express listens on loopback by default, and Tailscale Serve limits access to the tailnet. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
 
 1. After database inspection and schema setup, run `npm run build` and `npm start` on the Mac. Open `http://localhost:3001/health` to check the database connection. The server serves the app and API on the same origin. Set the frontend Auth URL before building and keep the database and transcription credentials in the server environment.
